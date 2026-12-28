@@ -92,15 +92,30 @@ def inspect_range(old, new):
         inspect_history(directory, old, new)
 
 
-def current_review(run, pr):
+def current_review(run, pr, events):
     """同一提交重开 PR 时，不接受归属不明或早于本次 PR 的结果。"""
     if not run.get("started_at") or run["head_sha"] != pr["head"]["sha"]:
         return False
-    if datetime.fromisoformat(run["started_at"]) < datetime.fromisoformat(pr["created_at"]):
+    started = datetime.fromisoformat(run["started_at"])
+    if started < datetime.fromisoformat(pr["created_at"]):
+        return False
+    # GitHub 时间戳只有秒精度，重开同秒的记录也不能证明先后顺序。
+    if any(e["event"] in ("reopened", "head_ref_force_pushed", "base_ref_changed")
+           and started <= datetime.fromisoformat(e["created_at"]) for e in events):
         return False
     links = run.get("pull_requests") or []
     return any(link["number"] == pr["number"] and link["head"]["sha"] == pr["head"]["sha"]
                for link in links)
+
+
+def review_events(api, number):
+    events = []
+    for page in range(1, 11):
+        batch = api(f"{MIRROR}/issues/{number}/events?per_page=100&page={page}")
+        events.extend(batch)
+        if len(batch) < 100:
+            return events
+    raise Stop("无法完整核对同步 PR 事件")
 
 
 def sync_branch(new):
@@ -120,6 +135,33 @@ def prepare_branch(api, new):
     return branch
 
 
+def accepted_check(api, number, old, new):
+    branch = sync_branch(new)
+
+    pr = api(f"{MIRROR}/pulls/{number}")
+    require(pr["number"] == number and pr["state"] == "open" and not pr["draft"]
+            and all(pr[side]["ref"] == ref and pr[side]["repo"]["id"] == IDS[TARGET]
+                    and pr[side]["sha"] == sha
+                    for side, ref, sha in (("head", branch, new), ("base", "main", old))),
+            "同步 PR 的状态或源、目标发生变化")
+    checks = api(f"{MIRROR}/commits/{new}/check-runs?check_name=PR%20Agent%20-%20Review")
+    runs = [c for c in checks["check_runs"] if c["app"]["id"] == REVIEW_APP
+            and c["name"] == "PR Agent - Review" and c["head_sha"] == new]
+    if runs:
+        latest = max(runs, key=lambda c: c["id"])
+        if latest["status"] == "completed" and current_review(latest, pr, review_events(api, number)):
+            report = latest["output"].get("text") or ""
+            neutral = (latest["conclusion"] == "neutral" and "未发现重大问题" in report
+                       and "未发现安全隐患" in report)
+            require((latest["conclusion"] == "success" or neutral)
+                    and not re.search(r"changes required|request changes|需要修改|阻断", report, re.I)
+                    and latest["output"]["annotations_count"] == 0,
+                    "个人 PR Agent 检查未通过")
+            if pr["mergeable"] and pr["mergeable_state"] == "clean":
+                return latest["id"]
+    return None
+
+
 def review(api, old, new):
     branch = prepare_branch(api, new)
     prs = api(f"{MIRROR}/pulls?state=open&base=main&head=shiyi-log:{branch}")
@@ -132,27 +174,9 @@ def review(api, old, new):
     number = int(pr["number"])
     print(f"https://github.com/{TARGET}/pull/{number}", flush=True)
     for _ in range(36):
-        pr = api(f"{MIRROR}/pulls/{number}")
-        require(pr["number"] == number and pr["state"] == "open" and not pr["draft"]
-                and all(pr[side]["ref"] == ref and pr[side]["repo"]["id"] == IDS[TARGET]
-                        and pr[side]["sha"] == sha
-                        for side, ref, sha in (("head", branch, new), ("base", "main", old))),
-                "同步 PR 的状态或源、目标发生变化")
-        checks = api(f"{MIRROR}/commits/{new}/check-runs?check_name=PR%20Agent%20-%20Review")
-        runs = [c for c in checks["check_runs"] if c["app"]["id"] == REVIEW_APP
-                and c["name"] == "PR Agent - Review" and c["head_sha"] == new]
-        if runs:
-            latest = max(runs, key=lambda c: c["id"])
-            if latest["status"] == "completed" and current_review(latest, pr):
-                report = latest["output"].get("text") or ""
-                neutral = (latest["conclusion"] == "neutral" and "未发现重大问题" in report
-                           and "未发现安全隐患" in report)
-                require((latest["conclusion"] == "success" or neutral)
-                        and not re.search(r"changes required|request changes|需要修改|阻断", report, re.I)
-                        and latest["output"]["annotations_count"] == 0,
-                        "个人 PR Agent 检查未通过")
-                if pr["mergeable"] and pr["mergeable_state"] == "clean":
-                    return number
+        review_id = accepted_check(api, number, old, new)
+        if review_id is not None:
+            return number, review_id
         time.sleep(10)
     raise Stop("个人 PR 审查超时")
 
@@ -164,8 +188,9 @@ def reconcile(api, inspect_range, *, apply=False, cleanup=None):
     inspect_range(old, new)
     if not apply:
         return None
-    number = review(api, old, new)
+    number, review_id = review(api, old, new)
     require(head(api, TARGET) == old and head(api, SOURCE) == new, "审查期间主分支已变更")
+    require(accepted_check(api, number, old, new) == review_id, "快进前 PR 或审查已变更")
     api(f"{MIRROR}/git/refs/heads/main", method="PATCH", data={"sha": new, "force": False})
     require(head(api, TARGET) == new and head(api, SOURCE) == new, "快进后两端不一致")
     print(f"镜像 PR #{number} 已快进到 {new}")

@@ -88,7 +88,7 @@ def test_rejected_range_stops_before_pr_or_write(api, reason):
 
 
 def mirror_api(repositories, result="success", *, check_sha=NEW, review_app=6141786, race=False,
-               started="2026-10-03T12:00:30Z", linked=4, report=""):
+               started="2026-10-03T12:00:30Z", linked=4, report="", reopened=None):
     writes = []
     pr = {"number": 4, "created_at": "2026-10-03T12:00:00Z",
           "state": "open", "draft": False, "mergeable": True,
@@ -103,6 +103,8 @@ def mirror_api(repositories, result="success", *, check_sha=NEW, review_app=6141
             return repositories[path]
         if path == f"{TARGET}/git/matching-refs/heads/{sync.sync_branch(NEW)}":
             return []
+        if path == f"{TARGET}/issues/4/events?per_page=100&page=1":
+            return [{"event": "reopened", "created_at": reopened}] if reopened else []
         if path == f"{TARGET}/git/refs":
             return {"ref": data["ref"], "object": {"sha": data["sha"]}}
         if path.startswith(f"{TARGET}/pulls?"):
@@ -143,6 +145,7 @@ def test_confirmed_mirror_only_fast_forwards_original_sha(repositories):
 
 
 @pytest.mark.parametrize("options", [
+    {"reopened": "2026-10-03T12:00:31Z"}, {"reopened": "2026-10-03T12:00:30Z"},
     {"linked": None},
     {"started": "2026-10-03T11:59:58Z", "linked": None}, {"linked": 3}, {"started": None},
     {"result": "neutral", "report": "Changes required 未发现重大问题 未发现安全隐患"},
@@ -155,6 +158,28 @@ def test_invalid_checks_and_head_changes_block_fast_forward(repositories, monkey
     with pytest.raises(sync.Stop):
         sync.reconcile(request, Mock(), apply=True)
     assert [item[0] for item in writes] == ["POST", "POST"]
+
+
+def test_reopened_pr_accepts_new_review_only(repositories):
+    request, writes = mirror_api(repositories, reopened="2026-10-03T12:00:29Z")
+    assert sync.reconcile(request, Mock(), apply=True) == NEW
+    assert writes[-1][0] == "PATCH"
+
+
+def test_second_page_reopen_prevents_reuse(repositories, monkeypatch):
+    request, writes = mirror_api(repositories)
+    monkeypatch.setattr(sync.time, "sleep", lambda _: None)
+
+    def paginated(path, **kwargs):
+        if "/events?" in path:
+            if path.endswith("page=1"):
+                return [{"event": "commented"}] * 100
+            return [{"event": "reopened", "created_at": "2026-10-03T12:03:00Z"}]
+        return request(path, **kwargs)
+
+    with pytest.raises(sync.Stop):
+        sync.reconcile(paginated, Mock(), apply=True)
+    assert not any(method == "PATCH" for method, _, _ in writes)
 
 
 def test_scan_covers_intermediate_commits_and_rejects_reverse_range(tmp_path):
