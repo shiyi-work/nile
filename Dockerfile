@@ -1,4 +1,4 @@
-FROM node:24-alpine AS frontend
+FROM node:26-alpine AS frontend
 WORKDIR /build
 COPY frontend/package.json frontend/pnpm-lock.yaml ./
 RUN npm install --global pnpm@10.33.4 && pnpm install --frozen-lockfile
