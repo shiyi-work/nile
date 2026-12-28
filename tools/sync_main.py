@@ -93,22 +93,40 @@ def inspect_range(old, new):
 
 
 def current_review(run, pr):
-    """跨仓检查的 pull_requests 可能为空，开 PR 之前的检查不能复用。"""
+    """同一提交重开 PR 时，不接受归属不明或早于本次 PR 的结果。"""
     if not run.get("started_at") or run["head_sha"] != pr["head"]["sha"]:
         return False
     if datetime.fromisoformat(run["started_at"]) < datetime.fromisoformat(pr["created_at"]):
         return False
     links = run.get("pull_requests") or []
-    return not links or any(link["number"] == pr["number"] for link in links)
+    return any(link["number"] == pr["number"] and link["head"]["sha"] == pr["head"]["sha"]
+               for link in links)
+
+
+def sync_branch(new):
+    return f"codex/sync-nile-{new}"
+
+
+def prepare_branch(api, new):
+    # 跨仓来源的检查可能没有关联 PR。用个人仓库内的固定引用保留检查归属。
+    branch = sync_branch(new)
+    ref = f"refs/heads/{branch}"
+    matches = api(f"{MIRROR}/git/matching-refs/heads/{branch}")
+    existing = [r for r in matches if r["ref"] == ref]
+    created = existing[0] if existing else api(
+        f"{MIRROR}/git/refs", method="POST", data={"ref": ref, "sha": new}
+    )
+    require(created["ref"] == ref and created["object"]["sha"] == new, "临时分支已变更")
+    return branch
 
 
 def review(api, old, new):
-    # 直接用组织 main 作为源分支，不写入临时引用，也不创建新的合并提交。
-    prs = api(f"{MIRROR}/pulls?state=open&base=main&head=shiyi-work:main")
+    branch = prepare_branch(api, new)
+    prs = api(f"{MIRROR}/pulls?state=open&base=main&head=shiyi-log:{branch}")
     require(len(prs) <= 1, "存在多个同步 PR")
     pr = prs[0] if prs else api(f"{MIRROR}/pulls", method="POST", data={
-        "head": "shiyi-work:main", "base": "main", "maintainer_can_modify": False,
-        "title": "同步组织 main 到个人镜像",
+        "head": branch, "base": "main", "maintainer_can_modify": False,
+        "title": f"同步组织 main 到个人镜像 {new[:10]}",
         "body": "仅在个人 PR Agent 检查完成后快进到组织原提交。请勿手动合并。",
     })
     number = int(pr["number"])
@@ -116,9 +134,9 @@ def review(api, old, new):
     for _ in range(36):
         pr = api(f"{MIRROR}/pulls/{number}")
         require(pr["number"] == number and pr["state"] == "open" and not pr["draft"]
-                and all(pr[side]["ref"] == "main" and pr[side]["repo"]["id"] == IDS[repo]
+                and all(pr[side]["ref"] == ref and pr[side]["repo"]["id"] == IDS[TARGET]
                         and pr[side]["sha"] == sha
-                        for side, repo, sha in (("head", SOURCE, new), ("base", TARGET, old))),
+                        for side, ref, sha in (("head", branch, new), ("base", "main", old))),
                 "同步 PR 的状态或源、目标发生变化")
         checks = api(f"{MIRROR}/commits/{new}/check-runs?check_name=PR%20Agent%20-%20Review")
         runs = [c for c in checks["check_runs"] if c["app"]["id"] == REVIEW_APP
@@ -139,7 +157,7 @@ def review(api, old, new):
     raise Stop("个人 PR 审查超时")
 
 
-def reconcile(api, inspect_range, *, apply=False):
+def reconcile(api, inspect_range, *, apply=False, cleanup=None):
     new, old = head(api, SOURCE), head(api, TARGET)
     if old == new:
         return new
@@ -151,4 +169,15 @@ def reconcile(api, inspect_range, *, apply=False):
     api(f"{MIRROR}/git/refs/heads/main", method="PATCH", data={"sha": new, "force": False})
     require(head(api, TARGET) == new and head(api, SOURCE) == new, "快进后两端不一致")
     print(f"镜像 PR #{number} 已快进到 {new}")
+    if cleanup:
+        for _ in range(6):
+            pr = api(f"{MIRROR}/pulls/{number}")
+            if pr["merged"] and pr["merge_commit_sha"] == new:
+                require(pr["head"]["sha"] == new and pr["head"]["ref"] == sync_branch(new)
+                        and pr["head"]["repo"]["id"] == IDS[TARGET], "合并后临时分支发生变化")
+                cleanup(new)
+                break
+            time.sleep(5)
+        else:
+            raise Stop("未确认 PR 合并记录，保留临时分支")
     return new

@@ -77,6 +77,6 @@ Dependabot 每周检查根目录的 uv、Docker 和 GitHub Actions，以及 `fro
 ## 主线同步与恢复
 
 1. 组织受保护的 `main` 更新后，`sync-main.yml` 串行核对组织与个人仓库身份、祖先关系和实际提交，最长等待 20 分钟。这个作业只有读取权限。
-2. 专用 Mac 上的 `com.shiyi-work.nile-main-sync` 每 90 秒检查一次。服务使用经审查后独立安装的 `tools/sync_main.py`，不会从待同步分支加载程序。它检查待同步历史，在个人仓库创建或复用从组织 `main` 到个人 `main` 的同步 PR，核对 PR Agent、源提交和基线后执行非强制快进。不要对同步 PR 点击合并或变基。
+2. 专用 Mac 上的 `com.shiyi-work.nile-main-sync` 每 90 秒检查一次。服务使用经审查后独立安装的 `tools/sync_main.py`，不会从待同步分支加载程序。它检查待同步历史，在个人仓库用组织原始提交建立 `codex/sync-nile-<SHA>` 临时分支和同步 PR。检查须关联当前 PR 和提交。两端复查后只做非强制快进，确认合并记录后按原 SHA 清理临时分支。不要对同步 PR 点击合并或变基。
 3. 同步 App 仅安装到个人 Nile Fork，授予内容、工作流和 PR 读写以及检查只读权限。签名仅在本机完成，私钥不得进入项目、Actions 或发布包。更新服务时先审查新版本，再在受信任的 Mac 上替换已安装副本。
 4. 若 Mac 离线，登录并联网后会补查。可运行 `launchctl kickstart gui/$(id -u)/com.shiyi-work.nile-main-sync` 立即复查，再在组织 Actions 中手动运行 `Verify main mirror`。检查超时、仓库身份变化、出站材料存疑或个人分支领先、分叉时，先检查本机服务日志和同步 PR，确认原因后补跑，禁止强推或降低保护。

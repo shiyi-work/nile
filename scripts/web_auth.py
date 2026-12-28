@@ -94,12 +94,13 @@ class AdminAuth:
     def _reserve_attempt(self, client: str) -> None:
         with self._lock:
             now = time.monotonic()
-            while self._attempts and self._attempts[0][0] <= now - WINDOW_SECONDS:
+            while self._attempts and self._attempts[0][0] + WINDOW_SECONDS <= now:
                 self._attempts.popleft()
             recent = [stamp for stamp, source in self._attempts if source == client]
             if len(self._attempts) >= GLOBAL_LIMIT or len(recent) >= PER_CLIENT:
                 oldest = recent[0] if len(recent) >= PER_CLIENT else self._attempts[0][0]
-                wait = max(1, math.ceil(oldest + WINDOW_SECONDS - now))
+                # 先求经过的时间，避免浮点绝对时间相加再相减多算一秒。
+                wait = max(1, math.ceil(WINDOW_SECONDS - (now - oldest)))
                 raise HTTPException(429, f"尝试过于频繁，请在 {wait} 秒后重试。", headers={"Retry-After": str(wait)})
             # 计算哈希前占用额度，避免并行请求绕过限制。
             self._attempts.append((now, client))

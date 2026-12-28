@@ -93,7 +93,7 @@ def mirror_api(repositories, result="success", *, check_sha=NEW, review_app=6141
     pr = {"number": 4, "created_at": "2026-10-03T12:00:00Z",
           "state": "open", "draft": False, "mergeable": True,
           "mergeable_state": "clean",
-          "head": {"ref": "main", "repo": repositories[SOURCE], "sha": NEW},
+          "head": {"ref": sync.sync_branch(NEW), "repo": repositories[TARGET], "sha": NEW},
           "base": {"ref": "main", "repo": repositories[TARGET], "sha": OLD}}
 
     def request(path, method="GET", data=None):
@@ -101,6 +101,10 @@ def mirror_api(repositories, result="success", *, check_sha=NEW, review_app=6141
             writes.append((method, path, data))
         if path in repositories:
             return repositories[path]
+        if path == f"{TARGET}/git/matching-refs/heads/{sync.sync_branch(NEW)}":
+            return []
+        if path == f"{TARGET}/git/refs":
+            return {"ref": data["ref"], "object": {"sha": data["sha"]}}
         if path.startswith(f"{TARGET}/pulls?"):
             return []
         if path in (f"{TARGET}/pulls", f"{TARGET}/pulls/4"):
@@ -110,12 +114,13 @@ def mirror_api(repositories, result="success", *, check_sha=NEW, review_app=6141
                 repositories[f"{SOURCE}/branches/main"]["commit"]["sha"] = "c" * 40
             return {"check_runs": [{"app": {"id": review_app}, "head_sha": check_sha,
                                     "started_at": started,
-                                    "pull_requests": [{"number": linked}] if linked else [],
+                                    "pull_requests": [{"number": linked, "head": {"sha": NEW}}] if linked else [],
                                     "name": "PR Agent - Review", "id": 12,
                                     "status": "completed", "conclusion": result,
                                     "output": {"annotations_count": 0, "text": report}}]}
         if path == f"{TARGET}/git/refs/heads/main":
             repositories[f"{TARGET}/branches/main"]["commit"]["sha"] = data["sha"]
+            pr.update(merged=True, merge_commit_sha=NEW)
             return {}
         pytest.fail(path)
 
@@ -125,15 +130,20 @@ def mirror_api(repositories, result="success", *, check_sha=NEW, review_app=6141
 def test_confirmed_mirror_only_fast_forwards_original_sha(repositories):
     request, writes = mirror_api(repositories)
     inspect = Mock()
-    assert sync.reconcile(request, inspect, apply=True) == NEW
+    cleanup = Mock()
+    assert sync.reconcile(request, inspect, apply=True, cleanup=cleanup) == NEW
+    cleanup.assert_called_once_with(NEW)
     inspect.assert_called_once_with(OLD, NEW)
-    assert len(writes) == 2
-    assert writes[0][:2] == ("POST", f"{TARGET}/pulls")
-    assert writes[0][2]["head"] == "shiyi-work:main"
-    assert writes[1] == ("PATCH", f"{TARGET}/git/refs/heads/main", {"sha": NEW, "force": False})
+    assert len(writes) == 3
+    assert writes[0] == ("POST", f"{TARGET}/git/refs",
+                         {"ref": f"refs/heads/{sync.sync_branch(NEW)}", "sha": NEW})
+    assert writes[1][:2] == ("POST", f"{TARGET}/pulls")
+    assert writes[1][2]["head"] == sync.sync_branch(NEW)
+    assert writes[2] == ("PATCH", f"{TARGET}/git/refs/heads/main", {"sha": NEW, "force": False})
 
 
 @pytest.mark.parametrize("options", [
+    {"linked": None},
     {"started": "2026-10-03T11:59:58Z", "linked": None}, {"linked": 3}, {"started": None},
     {"result": "neutral", "report": "Changes required 未发现重大问题 未发现安全隐患"},
     {"result": "failure"}, {"result": "skipped"}, {"result": "timed_out"}, {"result": "neutral"},
@@ -144,7 +154,7 @@ def test_invalid_checks_and_head_changes_block_fast_forward(repositories, monkey
     request, writes = mirror_api(repositories, **options)
     with pytest.raises(sync.Stop):
         sync.reconcile(request, Mock(), apply=True)
-    assert [item[0] for item in writes] == ["POST"]
+    assert [item[0] for item in writes] == ["POST", "POST"]
 
 
 def test_scan_covers_intermediate_commits_and_rejects_reverse_range(tmp_path):
