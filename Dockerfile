@@ -8,13 +8,13 @@ COPY frontend/src ./src
 # 容器不加载宿主机的 Bot 项目，首次打开和重置时选择独立账号。
 RUN VITE_DEFAULT_ACCOUNT=standalone pnpm build
 
-FROM python:3.14-slim AS backend
+FROM python:3.15-slim AS backend
 WORKDIR /srv/nile
 COPY pyproject.toml uv.lock ./
 RUN pip install --no-cache-dir uv==0.13.1 \
     && uv sync --locked --no-dev --no-install-project --no-python-downloads --no-cache
 
-FROM python:3.14-slim
+FROM python:3.15-slim
 ENV HOME=/home/nile \
     PATH="/srv/nile/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
