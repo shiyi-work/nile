@@ -1,0 +1,169 @@
+"""主分支同步的只读路径和写入前检查。所有仓库数据均来自本地模拟。"""
+
+from unittest.mock import Mock
+
+import pytest
+
+from tools import sync_main as sync
+
+
+SOURCE = "repos/shiyi-work/nile"
+TARGET = "repos/shiyi-log/nile"
+OLD = "a" * 40
+NEW = "b" * 40
+
+
+@pytest.fixture
+def repositories():
+    common = {"default_branch": "main", "archived": False, "visibility": "public"}
+    return {
+        SOURCE: {
+            **common, "id": 1503369818, "full_name": "shiyi-work/nile", "fork": False,
+        },
+        TARGET: {
+            **common, "id": 1515404068, "full_name": "shiyi-log/nile", "fork": True,
+            "parent": {"id": 1503369818},
+        },
+        f"{SOURCE}/branches/main": {"name": "main", "protected": True, "commit": {"sha": NEW}},
+        f"{TARGET}/branches/main": {"name": "main", "protected": True, "commit": {"sha": OLD}},
+    }
+
+
+@pytest.fixture
+def api(repositories):
+    def read(path, method="GET", data=None):
+        if method != "GET" or data is not None or path not in repositories:
+            pytest.fail(f"不应调用 {method} {path}")
+        return repositories[path]
+
+    return read
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_already_aligned_needs_no_range_check_or_write(api, repositories, apply):
+    repositories[f"{TARGET}/branches/main"]["commit"]["sha"] = NEW
+    inspect_range = Mock()
+    assert sync.reconcile(api, inspect_range, apply=apply) == NEW
+    inspect_range.assert_not_called()
+
+
+def test_default_preview_only_inspects_target_to_source(api):
+    inspect_range = Mock()
+    assert sync.reconcile(api, inspect_range) is None
+    inspect_range.assert_called_once_with(OLD, NEW)
+
+
+@pytest.mark.parametrize(("path", "changes"), [
+    (SOURCE, {"id": 1}),
+    (TARGET, {"id": 1499351603}),  # 原个人仓库已改名，不能作为新镜像写入。
+    (SOURCE, {"full_name": "other/nile"}),
+    (TARGET, {"full_name": "shiyi-log/nile-backup"}),
+    (SOURCE, {"fork": True}),
+    (TARGET, {"fork": False}),
+    (TARGET, {"parent": {"id": 1}}),
+    (TARGET, {"parent": None}),
+    (SOURCE, {"visibility": "private"}),
+    (TARGET, {"archived": True}),
+    (TARGET, {"default_branch": "other"}),
+    (f"{SOURCE}/branches/main", {"name": "other"}),
+    (f"{SOURCE}/branches/main", {"protected": False}),
+    (f"{TARGET}/branches/main", {"protected": False}),
+    (f"{TARGET}/branches/main", {"commit": {"sha": OLD[:7]}}),
+    (f"{SOURCE}/branches/main", {"commit": {"sha": "z" * 40}}),
+])
+def test_invalid_repository_or_branch_stops_before_inspection(api, repositories, path, changes):
+    repositories[path].update(changes)
+    inspect_range = Mock()
+    with pytest.raises(sync.Stop):
+        sync.reconcile(api, inspect_range, apply=True)
+    inspect_range.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["主分支已分叉", "出站材料检查失败"])
+def test_rejected_range_stops_before_pr_or_write(api, reason):
+    inspect_range = Mock(side_effect=sync.Stop(reason))
+    with pytest.raises(sync.Stop):
+        sync.reconcile(api, inspect_range, apply=True)
+    inspect_range.assert_called_once_with(OLD, NEW)
+
+
+def mirror_api(repositories, result="success", *, check_sha=NEW, review_app=6141786, race=False):
+    writes = []
+    pr = {"number": 4, "state": "open", "draft": False, "mergeable": True,
+          "mergeable_state": "clean",
+          "head": {"ref": "main", "repo": repositories[SOURCE], "sha": NEW},
+          "base": {"ref": "main", "repo": repositories[TARGET], "sha": OLD}}
+
+    def request(path, method="GET", data=None):
+        if method != "GET":
+            writes.append((method, path, data))
+        if path in repositories:
+            return repositories[path]
+        if path.startswith(f"{TARGET}/pulls?"):
+            return []
+        if path in (f"{TARGET}/pulls", f"{TARGET}/pulls/4"):
+            return pr
+        if path == f"{TARGET}/commits/{NEW}/check-runs?check_name=PR%20Agent%20-%20Review":
+            if race:
+                repositories[f"{SOURCE}/branches/main"]["commit"]["sha"] = "c" * 40
+            return {"check_runs": [{"app": {"id": review_app}, "head_sha": check_sha,
+                                    "name": "PR Agent - Review", "id": 12,
+                                    "status": "completed", "conclusion": result,
+                                    "output": {"annotations_count": 0}}]}
+        if path == f"{TARGET}/git/refs/heads/main":
+            repositories[f"{TARGET}/branches/main"]["commit"]["sha"] = data["sha"]
+            return {}
+        pytest.fail(path)
+
+    return request, writes
+
+
+def test_confirmed_mirror_only_fast_forwards_original_sha(repositories):
+    request, writes = mirror_api(repositories)
+    inspect = Mock()
+    assert sync.reconcile(request, inspect, apply=True) == NEW
+    inspect.assert_called_once_with(OLD, NEW)
+    assert len(writes) == 2
+    assert writes[0][:2] == ("POST", f"{TARGET}/pulls")
+    assert writes[0][2]["head"] == "shiyi-work:main"
+    assert writes[1] == ("PATCH", f"{TARGET}/git/refs/heads/main", {"sha": NEW, "force": False})
+
+
+@pytest.mark.parametrize("options", [
+    {"result": "failure"}, {"result": "skipped"}, {"result": "timed_out"}, {"result": "neutral"},
+    {"check_sha": OLD}, {"review_app": 1}, {"race": True},
+])
+def test_invalid_checks_and_head_changes_block_fast_forward(repositories, monkeypatch, options):
+    monkeypatch.setattr(sync.time, "sleep", lambda _: None)
+    request, writes = mirror_api(repositories, **options)
+    with pytest.raises(sync.Stop):
+        sync.reconcile(request, Mock(), apply=True)
+    assert [item[0] for item in writes] == ["POST"]
+
+
+def test_scan_covers_intermediate_commits_and_rejects_reverse_range(tmp_path):
+    import subprocess
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+             "-c", "commit.gpgsign=false", *args], cwd=tmp_path, text=True,
+        ).strip()
+
+    git("init", "-q")
+    git("commit", "-qm", "base", "--allow-empty")
+    base = git("rev-parse", "HEAD")
+    file = tmp_path / "example"
+    file.write_text("plain text")
+    git("add", "example")
+    git("commit", "-qm", "safe")
+    safe = git("rev-parse", "HEAD")
+    sync.inspect_history(tmp_path, base, safe)
+    with pytest.raises(sync.Stop):
+        sync.inspect_history(tmp_path, safe, base)
+    file.write_bytes(b"binary\0fixture")
+    git("commit", "-qam", "intermediate")
+    git("rm", "-q", "example")
+    git("commit", "-qm", "remove")
+    with pytest.raises(sync.Stop):
+        sync.inspect_history(tmp_path, base, git("rev-parse", "HEAD"))
