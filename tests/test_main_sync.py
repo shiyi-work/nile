@@ -87,9 +87,11 @@ def test_rejected_range_stops_before_pr_or_write(api, reason):
     inspect_range.assert_called_once_with(OLD, NEW)
 
 
-def mirror_api(repositories, result="success", *, check_sha=NEW, review_app=6141786, race=False):
+def mirror_api(repositories, result="success", *, check_sha=NEW, review_app=6141786, race=False,
+               started="2026-10-03T12:00:30Z", linked=4, report=""):
     writes = []
-    pr = {"number": 4, "state": "open", "draft": False, "mergeable": True,
+    pr = {"number": 4, "created_at": "2026-10-03T12:00:00Z",
+          "state": "open", "draft": False, "mergeable": True,
           "mergeable_state": "clean",
           "head": {"ref": "main", "repo": repositories[SOURCE], "sha": NEW},
           "base": {"ref": "main", "repo": repositories[TARGET], "sha": OLD}}
@@ -107,9 +109,11 @@ def mirror_api(repositories, result="success", *, check_sha=NEW, review_app=6141
             if race:
                 repositories[f"{SOURCE}/branches/main"]["commit"]["sha"] = "c" * 40
             return {"check_runs": [{"app": {"id": review_app}, "head_sha": check_sha,
+                                    "started_at": started,
+                                    "pull_requests": [{"number": linked}] if linked else [],
                                     "name": "PR Agent - Review", "id": 12,
                                     "status": "completed", "conclusion": result,
-                                    "output": {"annotations_count": 0}}]}
+                                    "output": {"annotations_count": 0, "text": report}}]}
         if path == f"{TARGET}/git/refs/heads/main":
             repositories[f"{TARGET}/branches/main"]["commit"]["sha"] = data["sha"]
             return {}
@@ -130,6 +134,8 @@ def test_confirmed_mirror_only_fast_forwards_original_sha(repositories):
 
 
 @pytest.mark.parametrize("options", [
+    {"started": "2026-10-03T11:59:58Z", "linked": None}, {"linked": 3}, {"started": None},
+    {"result": "neutral", "report": "Changes required 未发现重大问题 未发现安全隐患"},
     {"result": "failure"}, {"result": "skipped"}, {"result": "timed_out"}, {"result": "neutral"},
     {"check_sha": OLD}, {"review_app": 1}, {"race": True},
 ])
@@ -153,9 +159,10 @@ def test_scan_covers_intermediate_commits_and_rejects_reverse_range(tmp_path):
     git("init", "-q")
     git("commit", "-qm", "base", "--allow-empty")
     base = git("rev-parse", "HEAD")
-    file = tmp_path / "example"
+    file = tmp_path / "nested" / "folder" / "example"
+    file.parent.mkdir(parents=True)
     file.write_text("plain text")
-    git("add", "example")
+    git("add", "nested")
     git("commit", "-qm", "safe")
     safe = git("rev-parse", "HEAD")
     sync.inspect_history(tmp_path, base, safe)
@@ -163,7 +170,7 @@ def test_scan_covers_intermediate_commits_and_rejects_reverse_range(tmp_path):
         sync.inspect_history(tmp_path, safe, base)
     file.write_bytes(b"binary\0fixture")
     git("commit", "-qam", "intermediate")
-    git("rm", "-q", "example")
+    git("rm", "-q", "nested/folder/example")
     git("commit", "-qm", "remove")
     with pytest.raises(sync.Stop):
         sync.inspect_history(tmp_path, base, git("rev-parse", "HEAD"))

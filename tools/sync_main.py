@@ -4,6 +4,7 @@ import re
 import subprocess
 import tempfile
 import time
+from datetime import datetime
 from pathlib import PurePosixPath
 
 SOURCE = "shiyi-work/nile"
@@ -62,7 +63,7 @@ def inspect_history(directory, old, new):
     checked = set()
     for commit in git("rev-list", f"{old}..{new}").splitlines():
         check_text(git("cat-file", "commit", commit))
-        for row in git("ls-tree", "-rz", commit).split(b"\0"):
+        for row in git("ls-tree", "-r", "-z", commit).split(b"\0"):
             if not row:
                 continue
             entry, name = row.split(b"\t", 1)
@@ -91,6 +92,16 @@ def inspect_range(old, new):
         inspect_history(directory, old, new)
 
 
+def current_review(run, pr):
+    """跨仓检查的 pull_requests 可能为空，开 PR 之前的检查不能复用。"""
+    if not run.get("started_at") or run["head_sha"] != pr["head"]["sha"]:
+        return False
+    if datetime.fromisoformat(run["started_at"]) < datetime.fromisoformat(pr["created_at"]):
+        return False
+    links = run.get("pull_requests") or []
+    return not links or any(link["number"] == pr["number"] for link in links)
+
+
 def review(api, old, new):
     # 直接用组织 main 作为源分支，不写入临时引用，也不创建新的合并提交。
     prs = api(f"{MIRROR}/pulls?state=open&base=main&head=shiyi-work:main")
@@ -104,7 +115,7 @@ def review(api, old, new):
     print(f"https://github.com/{TARGET}/pull/{number}", flush=True)
     for _ in range(36):
         pr = api(f"{MIRROR}/pulls/{number}")
-        require(pr["state"] == "open" and not pr["draft"]
+        require(pr["number"] == number and pr["state"] == "open" and not pr["draft"]
                 and all(pr[side]["ref"] == "main" and pr[side]["repo"]["id"] == IDS[repo]
                         and pr[side]["sha"] == sha
                         for side, repo, sha in (("head", SOURCE, new), ("base", TARGET, old))),
@@ -114,11 +125,12 @@ def review(api, old, new):
                 and c["name"] == "PR Agent - Review" and c["head_sha"] == new]
         if runs:
             latest = max(runs, key=lambda c: c["id"])
-            if latest["status"] == "completed":
+            if latest["status"] == "completed" and current_review(latest, pr):
                 report = latest["output"].get("text") or ""
                 neutral = (latest["conclusion"] == "neutral" and "未发现重大问题" in report
                            and "未发现安全隐患" in report)
                 require((latest["conclusion"] == "success" or neutral)
+                        and not re.search(r"changes required|request changes|需要修改|阻断", report, re.I)
                         and latest["output"]["annotations_count"] == 0,
                         "个人 PR Agent 检查未通过")
                 if pr["mergeable"] and pr["mergeable_state"] == "clean":
