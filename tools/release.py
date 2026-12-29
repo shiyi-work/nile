@@ -99,6 +99,24 @@ def ensure_tag(api, repo, release, oid):
     require(current == oid, "标签对象冲突，保留原标签")
 
 
+def check_main(api, sha, *, pinned):
+    require(SHA.fullmatch(sha), "发布提交应为完整 SHA")
+    main = head(api, SOURCE)
+    require(main == head(api, TARGET), "两端主分支尚未对齐")
+    if main != sha:
+        require(pinned, "创建标签前主线已更新")
+        diff = api(f"repos/{SOURCE}/compare/{sha}...{main}?per_page=1")
+        require(diff["status"] == "ahead" and diff["merge_base_commit"]["sha"] == sha,
+                "发布提交不在组织主线")
+    return main
+
+
+def stable_number(tag):
+    number, stage, _ = version(tag)
+    require(not stage, "最新稳定版标签异常")
+    return tuple(map(int, number.split(".")))
+
+
 def read_assets(api, repo, record, release, *, partial=False):
     wanted = {release.package, "SHA256SUMS", "manifest.json"}
     assets = record["assets"]
@@ -154,8 +172,10 @@ def publish(api, repo, release, draft, files, oid, *, latest):
     release.check(ready, draft=True)
     require(read_assets(api, repo, ready, release) == files, "发布前下载复核失败")
     require(tag_object(api, repo, release.tag, release.sha) == oid, "发布前标签发生变化")
-    if repo == SOURCE:
-        require(head(api, SOURCE) == release.sha, "组织 main 已变化，保留草稿")
+    check_main(api, release.sha, pinned=True)
+    if latest and repo == SOURCE:
+        current = api(f"repos/{SOURCE}/releases/latest")["tag_name"]
+        latest = stable_number(release.tag) > stable_number(current)
     api(path, method="PATCH", data={"draft": False, "make_latest": "true" if latest else "false"})
     done = api(path)
     release.check(done, draft=False)
@@ -177,14 +197,9 @@ def source(api, tag, sha, record):
 
 def mirror(api, tag, sha, *, apply=False):
     """仅本机 App 可以写入个人仓库。Actions 只等待和验收。"""
-    main = head(api, SOURCE)
-    require(main == head(api, TARGET), "两端主分支尚未对齐")
+    main = check_main(api, sha, pinned=True)
     upstream = releases(api, SOURCE).get(tag)
     release, oid, files = source(api, tag, sha, upstream)
-    if main != sha:
-        diff = api(f"repos/{SOURCE}/compare/{sha}...{main}?per_page=1")
-        require(diff["status"] == "ahead" and diff["merge_base_commit"]["sha"] == sha,
-                "发布提交不在组织主线")
     record = releases(api, TARGET).get(tag)
     current = tag_object(api, TARGET, tag, sha)
     require(current is None or current == oid, "个人标签与原始标签对象不符")

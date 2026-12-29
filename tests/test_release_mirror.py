@@ -231,9 +231,14 @@ class PublishAPI(MirrorAPI):
         self.original = None
         self.files[SOURCE].clear()
         self.heads = {SOURCE: SHA, TARGET: SHA}
+        self.latest = "v1.2.2"
         self.interrupt = True
 
     def __call__(self, path, method="GET", data=None):
+        if method == "GET" and path == f"repos/{SOURCE}/releases/latest":
+            if self.original and not self.original["draft"]:
+                return self.original
+            return {"tag_name": self.latest}
         if method == "POST" and path == f"repos/{SOURCE}/git/refs":
             assert not self.refs[SOURCE] and data == {"ref": "refs/tags/" + self.tag, "sha": SHA}
             self.refs[SOURCE] = SHA
@@ -243,7 +248,8 @@ class PublishAPI(MirrorAPI):
         elif path == f"repos/{SOURCE}/releases/1":
             if method == "GET":
                 return deepcopy(self.original)
-            assert method == "PATCH" and data == {"draft": False, "make_latest": "true"}
+            assert method == "PATCH" and data["draft"] is False
+            self.make_latest = data["make_latest"]
             assert self.original["draft"] and len(self.original["assets"]) == 3
             self.original.update(immutable=True, draft=False, published_at="2026-12-29T00:00:00Z")
         else:
@@ -262,7 +268,8 @@ class PublishAPI(MirrorAPI):
             raise Stop("中断")
 
 
-def test_publish_resume_mirror_and_cache(tmp_path, monkeypatch):
+@pytest.mark.parametrize("latest,promote", [("v1.2.2", "true"), ("v1.2.10", "false")])
+def test_publish_resume_mirror_and_cache(tmp_path, monkeypatch, latest, promote):
     from tools import publish, sync_release
 
     api = PublishAPI()
@@ -282,7 +289,15 @@ def test_publish_resume_mirror_and_cache(tmp_path, monkeypatch):
     with pytest.raises(Stop, match="中断"):
         publish.publish_source(api, api.tag, SHA, folder, "123")
     assert api.original["draft"] and api.refs[TARGET] is None
+    # 断点后两端又快进。只能续发已有标签对应的原件，且不能降级 Latest。
+    api.heads = {SOURCE: MAIN, TARGET: MAIN}
+    api.latest = latest
+    api.ancestor["status"] = "diverged"
+    with pytest.raises(Stop, match="主线"):
+        publish.publish_source(api, api.tag, SHA, folder, "123")
+    api.ancestor["status"] = "ahead"
     publish.publish_source(api, api.tag, SHA, folder, "123")
+    assert api.make_latest == promote
     assert not api.original["draft"] and api.refs[TARGET] is None
     assert api.writes.count(("upload", spec.package)) == 1
     assert json.loads(api.files[SOURCE]["manifest.json"])["verificationSource"].endswith("/123")

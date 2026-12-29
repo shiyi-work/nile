@@ -9,7 +9,7 @@ import time
 import tomllib
 
 from tools.release import (
-    SHA, SOURCE, TARGET, Release, check_files, digest, ensure_tag, head, mirror, publish,
+    SHA, SOURCE, TARGET, Release, check_files, check_main, digest, ensure_tag, mirror, publish,
     releases, source, stage, tag_object, version,
 )
 from tools.release_api import GitHub
@@ -86,8 +86,8 @@ def plan(api, tag, sha):
         source(api, tag, sha, record)
         return {"mode": "published"}
     release = project(tag, sha)
-    require(head(api, SOURCE) == sha == head(api, TARGET), "主分支未对齐指定提交")
     require(oid in (None, sha), "原始标签类型或对象冲突")
+    check_main(api, sha, pinned=oid == sha)
     require(tag_object(api, TARGET, tag, sha) is None and not releases(api, TARGET).get(tag),
             "组织发布前个人仓库已有同名标签或版本")
     if record:
@@ -115,8 +115,8 @@ def publish_source(api, tag, sha, folder, run):
         return
     if record:
         release.check(record, draft=True)
-    require(head(api, SOURCE) == sha == head(api, TARGET)
-            and tag_object(api, TARGET, tag, sha) is None, "发布前主线或镜像已变更")
+    check_main(api, sha, pinned=tag_object(api, SOURCE, tag, sha) == sha)
+    require(tag_object(api, TARGET, tag, sha) is None, "发布前个人标签已存在")
     ensure_tag(api, SOURCE, release, sha)
     draft = stage(api, SOURCE, release, record)
     files["manifest.json"] = manifest(release, draft, files, run)
