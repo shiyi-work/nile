@@ -269,10 +269,12 @@ class PublishAPI(MirrorAPI):
 
 
 @pytest.mark.parametrize("latest,promote", [("v1.2.2", "true"), ("v1.2.10", "false")])
-def test_publish_resume_mirror_and_cache(tmp_path, monkeypatch, latest, promote):
+@pytest.mark.parametrize("original", [None, ANNOTATION])
+def test_publish_resume_mirror_and_cache(tmp_path, monkeypatch, latest, promote, original):
     from tools import publish, sync_release
 
     api = PublishAPI()
+    api.refs[SOURCE] = original
     spec = release.Release(api.tag, SHA, "Nile Faucet " + api.tag, "更新记录", False)
     monkeypatch.setattr(publish, "project", lambda tag, sha: spec)
     monkeypatch.setattr(publish, "verify_archive", lambda data, tag, sha: None)
@@ -290,7 +292,10 @@ def test_publish_resume_mirror_and_cache(tmp_path, monkeypatch, latest, promote)
         publish.publish_source(api, api.tag, SHA, folder, "123")
     assert api.original["draft"] and api.refs[TARGET] is None
     # 断点后两端又快进。只能续发已有标签对应的原件，且不能降级 Latest。
-    api.heads = {SOURCE: MAIN, TARGET: MAIN}
+    api.heads[SOURCE] = MAIN
+    with pytest.raises(Stop, match="尚未对齐"):
+        publish.publish_source(api, api.tag, SHA, folder, "123")
+    api.heads[TARGET] = MAIN
     api.latest = latest
     api.ancestor["status"] = "diverged"
     with pytest.raises(Stop, match="主线"):
@@ -306,6 +311,7 @@ def test_publish_resume_mirror_and_cache(tmp_path, monkeypatch, latest, promote)
     assert not api.writes
     state = tmp_path / "cache.json"
     sync_release.sync(api, state)
+    assert api.refs[SOURCE] == api.refs[TARGET] == (original or SHA)
     assert api.files[SOURCE] == api.files[TARGET] and api.personal["immutable"]
     api.writes.clear()
     sync_release.sync(api, state)

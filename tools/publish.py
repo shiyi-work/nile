@@ -86,8 +86,8 @@ def plan(api, tag, sha):
         source(api, tag, sha, record)
         return {"mode": "published"}
     release = project(tag, sha)
-    require(oid in (None, sha), "原始标签类型或对象冲突")
-    check_main(api, sha, pinned=oid == sha)
+    # tag_object 已逐层核对最终提交。附注标签的对象 ID 与提交 SHA 不同。
+    check_main(api, sha, pinned=oid is not None)
     require(tag_object(api, TARGET, tag, sha) is None and not releases(api, TARGET).get(tag),
             "组织发布前个人仓库已有同名标签或版本")
     if record:
@@ -115,13 +115,15 @@ def publish_source(api, tag, sha, folder, run):
         return
     if record:
         release.check(record, draft=True)
-    check_main(api, sha, pinned=tag_object(api, SOURCE, tag, sha) == sha)
+    oid = tag_object(api, SOURCE, tag, sha)
+    check_main(api, sha, pinned=oid is not None)
     require(tag_object(api, TARGET, tag, sha) is None, "发布前个人标签已存在")
-    ensure_tag(api, SOURCE, release, sha)
+    original = oid if oid is not None else sha
+    ensure_tag(api, SOURCE, release, original)
     draft = stage(api, SOURCE, release, record)
     files["manifest.json"] = manifest(release, draft, files, run)
     check_files(release, files, draft["id"], checkout=True)
-    publish(api, SOURCE, release, draft, files, sha, latest=not release.prerelease)
+    publish(api, SOURCE, release, draft, files, original, latest=not release.prerelease)
 
 
 def main(command):

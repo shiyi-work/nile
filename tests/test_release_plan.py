@@ -134,6 +134,22 @@ def test_only_first_run_can_build(responses):
         publish.plan(api, TAG, SHA)
 
 
+def test_resume_annotated_tag_after_both_branches_advance(responses):
+    oid = "c" * 40
+    responses[publish.ROOT + TAGS] = [dict(ref=f"refs/tags/{TAG}", object=dict(sha=oid, type="tag"))]
+    responses[f"{publish.ROOT}/git/tags/{oid}"] = dict(sha=oid, object=dict(type="commit", sha=SHA))
+    responses[f"{publish.ROOT}/compare/{SHA}...{OTHER}?per_page=1"] = dict(
+        status="ahead", merge_base_commit={"sha": SHA})
+    responses[f"repos/{SOURCE}/branches/main"]["commit"]["sha"] = OTHER
+    with pytest.raises(Stop, match="尚未对齐"):
+        publish.plan(responses.__getitem__, TAG, SHA)
+    responses[f"repos/{TARGET}/branches/main"]["commit"]["sha"] = OTHER
+    assert publish.plan(responses.__getitem__, TAG, SHA) == {"mode": "resume", "run": 11, "artifact": 22}
+    responses[f"{publish.ROOT}/git/tags/{oid}"]["object"]["sha"] = OTHER
+    with pytest.raises(Stop, match="不同提交"):
+        publish.plan(responses.__getitem__, TAG, SHA)
+
+
 @pytest.mark.parametrize("repo", [SOURCE, TARGET])
 def test_wrong_main_or_existing_tag_blocks_plan(responses, repo):
     branch = responses[f"repos/{repo}/branches/main"]
