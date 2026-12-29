@@ -95,6 +95,33 @@ def test_reject_different_commit_and_changed_sources(repo):
         pkg.verify_archive(gzip.compress(pkg._tar(files, PREFIX, timestamp)), TAG, repo)
 
 
+def test_oversized_valid_gzip_stops_before_parsing():
+    raw = pkg._tar({f"docs/file{i}.md": b"a" * 3_000_000 for i in range(6)}, PREFIX, 0)
+    assert len(raw) > pkg.MAX_TAR
+    with pytest.raises(Stop, match="超限"):
+        pkg.verify_archive(gzip.compress(raw), TAG)
+
+
+@pytest.mark.parametrize("existing", [NAME, "SHA256SUMS"])
+def test_partial_output_is_never_changed(repo, existing):
+    out = Path("out")
+    out.mkdir()
+    (out / existing).write_bytes(b"original")
+    with pytest.raises(FileExistsError):
+        pkg.build(TAG, repo, out)
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == {existing: b"original"}
+
+
+def test_failed_checksum_write_leaves_no_partial_directory(repo, monkeypatch):
+    def fail(*args, **kwargs):
+        raise OSError("out of space")
+
+    monkeypatch.setattr(Path, "write_text", fail)
+    with pytest.raises(OSError, match="out of space"):
+        pkg.build(TAG, repo, Path("out"))
+    assert not Path("out").exists()
+
+
 def test_reject_tracked_web_outputs(repo):
     name = "frontend/dist/extra.js"
     write(name, "dummy")

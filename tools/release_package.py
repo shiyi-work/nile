@@ -8,6 +8,7 @@ import json
 import re
 import subprocess
 import tarfile
+import tempfile
 import zlib
 from pathlib import Path
 
@@ -132,8 +133,9 @@ def verify_archive(data: bytes, tag: str, sha: str | None = None) -> None:
     prefix = _prefix(tag)
     require(len(data) <= MAX_ARCHIVE and data.startswith(b"\x1f\x8b\x08\0"), "压缩包格式或大小异常")
     decoder = zlib.decompressobj(wbits=31)
-    raw = decoder.decompress(data, MAX_TAR)
-    require(decoder.eof and not decoder.unused_data, "压缩包超限、不完整或包含额外数据")
+    raw = decoder.decompress(data, MAX_TAR + 1)
+    require(len(raw) <= MAX_TAR and decoder.eof and not decoder.unconsumed_tail
+            and not decoder.unused_data, "压缩包超限、不完整或包含额外数据")
     files = {}
     timestamp = None
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
@@ -167,6 +169,8 @@ def verify_archive(data: bytes, tag: str, sha: str | None = None) -> None:
 
 def build(tag: str, sha: str, output: Path) -> None:
     prefix = _prefix(tag)
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(output)
     files, timestamp = _sources(sha)
     _git("diff", "--quiet", sha, "--")
     files.update(_web())
@@ -175,16 +179,16 @@ def build(tag: str, sha: str, output: Path) -> None:
         gz.write(_tar(files, prefix, timestamp))
     data = stream.getvalue()
     verify_archive(data, tag, sha)
-    output.mkdir(parents=True, exist_ok=True)
     name = f"nile-{tag}.tar.gz"
     checksum = hashlib.sha256(data).hexdigest()
-    sums_path = output / "SHA256SUMS"
-    if sums_path.exists() or sums_path.is_symlink():
-        raise FileExistsError(sums_path)
-    with (output / name).open("xb") as package:
-        package.write(data)
-    with sums_path.open("x", encoding="ascii") as sums:
-        sums.write(f"{checksum}  {name}\n")
+    # 同一文件系统内一次提交整个目录，不暴露只写好一半的发布输出。
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as temp:
+        ready = Path(temp) / "package"
+        ready.mkdir()
+        (ready / name).write_bytes(data)
+        (ready / "SHA256SUMS").write_text(f"{checksum}  {name}\n", encoding="ascii")
+        ready.rename(output)
 
 
 if __name__ == "__main__":
