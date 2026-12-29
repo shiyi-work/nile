@@ -10,7 +10,7 @@ import subprocess
 import tarfile
 import tempfile
 import zlib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from tools.sync_main import check_text, require
 
@@ -35,7 +35,16 @@ def _mode(name):
     return 0o755 if name in EXECUTABLES else 0o644
 
 
+def _relative_file(name):
+    # 先核对原始路径段，再检查规范形式。不要先折叠路径后再按白名单匹配。
+    path = PurePosixPath(name)
+    require(name and not path.is_absolute() and "\\" not in name
+            and all(part not in ("", ".", "..") for part in name.split("/"))
+            and path.as_posix() == name, "发布包目录或文件类型异常")
+
+
 def _source_name(name):
+    _relative_file(name)
     # 限定本项目的源码和配置路径。新的分发文件类型须先经过审查。
     require(re.fullmatch(
         r"\.dockerignore|\.gitignore|\.python-version|Caddyfile|Dockerfile|LICENSE|"
@@ -95,6 +104,7 @@ def _notices(front):
 
 
 def _web_name(name):
+    _relative_file(name)
     require(re.fullmatch(r"frontend/dist/(index\.html|drop\.svg|assets/[\w-][\w.-]*\.(js|css))",
                          name, re.ASCII), "网页包含未批准的文件")
 
@@ -142,8 +152,10 @@ def verify_archive(data: bytes, tag: str, sha: str | None = None) -> None:
         for item in archive:
             if timestamp is None:
                 timestamp = item.mtime
-            name = item.name.removeprefix(prefix)
-            require(item.name.startswith(prefix) and name not in files
+            require(item.name.startswith(prefix), "发布包目录不符")
+            name = item.name[len(prefix):]
+            _relative_file(name)
+            require(name not in files
                     and item.type == tarfile.REGTYPE and item.sparse is None
                     and 0 <= item.size <= 4_000_000, "发布包目录、文件类型或大小异常")
             if name.startswith(DIST):

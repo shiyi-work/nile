@@ -159,6 +159,10 @@ def test_reject_invalid_web_before_writing(repo, name, content):
 
 
 @pytest.mark.parametrize(("name", "kind"), [
+    ("", tarfile.REGTYPE), ("/absolute", tarfile.REGTYPE), ("scripts//web.py", tarfile.REGTYPE),
+    ("frontend/dist/assets/../index.html", tarfile.REGTYPE),
+    ("frontend/dist/assets/./chunk.js", tarfile.REGTYPE),
+    ("frontend/dist/assets/..\\chunk.js", tarfile.REGTYPE),
     ("../outside", tarfile.REGTYPE), ("web.sh", tarfile.SYMTYPE), ("web.sh", tarfile.LNKTYPE),
     ("web.sh", tarfile.FIFOTYPE), (".env", tarfile.REGTYPE), ("secrets.pem", tarfile.REGTYPE),
     ("docs/key.zip", tarfile.REGTYPE), ("frontend/credentials.json", tarfile.REGTYPE),
@@ -169,7 +173,7 @@ def test_mirror_rejects_unexpected_archive_members(name, kind):
         member = tarfile.TarInfo(PREFIX + name)
         member.type = kind
         archive.addfile(member)
-    with pytest.raises(Stop, match="文件类型|源码路径"):
+    with pytest.raises(Stop, match="目录|文件类型|源码路径"):
         pkg.verify_archive(stream.getvalue(), TAG)
 
 
