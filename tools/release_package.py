@@ -57,7 +57,7 @@ def _sources(sha):
     require(re.fullmatch("[0-9a-f]{40}", sha) and _git("rev-parse", "HEAD").strip().decode() == sha,
             "检出提交与发布 SHA 不符")
     files = {}
-    for row in _git("ls-tree", "-rz", sha).split(b"\0"):
+    for row in _git("ls-tree", "-r", "-z", sha).split(b"\0"):
         if row:
             info, path = row.split(b"\t", 1)
             mode, kind, oid = info.split()

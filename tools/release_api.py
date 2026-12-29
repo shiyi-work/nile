@@ -21,7 +21,8 @@ class AssetRedirect(HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         url = urlsplit(newurl)
-        require(urlsplit(req.full_url).netloc == "api.github.com" and req.get_method() == "GET"
+        require(code == 302 and urlsplit(req.full_url).netloc == "api.github.com"
+                and req.get_method() == "GET"
                 and req.get_header("Accept") == "application/octet-stream"
                 and url.scheme == "https" and url.netloc in {
                     "release-assets.githubusercontent.com", "objects.githubusercontent.com",

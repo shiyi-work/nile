@@ -91,12 +91,14 @@ def tag_object(api, repo, tag, sha):
 
 
 def ensure_tag(api, repo, release, oid):
+    """只创建缺失引用。轻量标签和指向同一提交的附注标签不可互换。"""
     current = tag_object(api, repo, release.tag, release.sha)
-    if current is None:
-        api(f"repos/{repo}/git/refs", method="POST",
-            data={"ref": f"refs/tags/{release.tag}", "sha": oid})
-        current = tag_object(api, repo, release.tag, release.sha)
-    require(current == oid, "标签对象冲突，保留原标签")
+    if current is not None:
+        require(current == oid, "标签对象冲突，保留原标签")
+        return
+    api(f"repos/{repo}/git/refs", method="POST",
+        data={"ref": f"refs/tags/{release.tag}", "sha": oid})
+    require(tag_object(api, repo, release.tag, release.sha) == oid, "新标签对象不符")
 
 
 def check_main(api, sha, *, pinned):
@@ -173,9 +175,11 @@ def publish(api, repo, release, draft, files, oid, *, latest):
     require(read_assets(api, repo, ready, release) == files, "发布前下载复核失败")
     require(tag_object(api, repo, release.tag, release.sha) == oid, "发布前标签发生变化")
     check_main(api, release.sha, pinned=True)
-    if latest and repo == SOURCE:
-        current = api(f"repos/{SOURCE}/releases/latest")["tag_name"]
-        latest = stable_number(release.tag) > stable_number(current)
+    if repo == SOURCE:
+        require(tag_object(api, TARGET, release.tag, release.sha) is None, "发布前个人仓库出现同名标签")
+        if latest:
+            current = api(f"repos/{SOURCE}/releases/latest")["tag_name"]
+            latest = stable_number(release.tag) > stable_number(current)
     api(path, method="PATCH", data={"draft": False, "make_latest": "true" if latest else "false"})
     done = api(path)
     release.check(done, draft=False)

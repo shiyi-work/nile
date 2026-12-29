@@ -330,3 +330,64 @@ def test_worker_ignores_old_mutable_versions_and_refuses_unknown_tag(tmp_path):
     with pytest.raises(Stop):
         sync_release.sync(api, state, only="v9.9.9")
     assert not api.writes and not state.exists()
+
+
+def test_same_commit_lightweight_tag_never_replaces_annotated_tag():
+    api = MirrorAPI(annotated=True)
+    api.refs[TARGET] = SHA
+    for apply in (False, True):
+        with pytest.raises(Stop, match="标签对象"):
+            release.mirror(api, api.tag, SHA, apply=apply)
+    assert api.refs == {SOURCE: ANNOTATION, TARGET: SHA} and not api.writes
+
+
+def test_tag_appearing_during_upload_blocks_organization_publication():
+    api = PublishAPI()
+    api.interrupt = False
+    spec = release.Release(api.tag, SHA, "Nile Faucet " + api.tag, "更新记录", False)
+    api.refs[SOURCE] = SHA
+    draft = release.stage(api, SOURCE, spec, None)
+    api.refs[TARGET] = SHA
+    files = {spec.package: b"package", "manifest.json": b"{}", "SHA256SUMS": b"sums"}
+    with pytest.raises(Stop, match="同名标签"):
+        release.publish(api, SOURCE, spec, draft, files, SHA, latest=True)
+    assert api.original["draft"] and not any(w[0] == "PATCH" for w in api.writes)
+
+
+def test_mac_isolated_entrypoint_uses_installed_copy_only(tmp_path):
+    import os
+    from pathlib import Path
+    import shutil
+    import subprocess
+    import sys
+
+    base = tmp_path / "Library/Application Support/shiyi-work/nile-main-sync"
+    tools = base / "tools"
+    tools.mkdir(parents=True)
+    for name in ("sync_release", "release_api", "release_package", "release", "sync_main"):
+        shutil.copyfile(Path("tools") / (name + ".py"), tools / (name + ".py"))
+    (base / "worker.py").write_text("""
+from tools import release_api
+
+def get_token(*, contents_only):
+    assert contents_only
+    return "test"
+
+def request(token, path, method):
+    assert (token, path, method) == ("test", "installation/token", "DELETE")
+    print("revoked")
+
+def empty(self, path):
+    assert path.endswith("/releases?per_page=100&page=1")
+    print(path)
+    return []
+
+release_api.GitHub.__call__ = empty
+""")
+    output = subprocess.check_output(
+        [sys.executable, "-IB", str(tools / "sync_release.py")], cwd=base,
+        env={"HOME": str(tmp_path), "PATH": os.environ["PATH"]}, text=True,
+    )
+    assert output.splitlines() == [
+        f"repos/{repo}/releases?per_page=100&page=1" for repo in (SOURCE, TARGET)
+    ] + ["revoked"]

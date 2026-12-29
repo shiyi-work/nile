@@ -90,6 +90,10 @@ def test_asset_redirect_strips_auth_and_pins_host(api):
             redirect(request, None, 302, "", {}, url)
     url = "https://release-assets.githubusercontent.com/download"
     request.set_proxy("127.0.0.1:8080", "https")
+    for code in (301, 303, 307, 308):
+        with pytest.raises(Stop):
+            redirect(request, None, code, "", {}, url)
+    api._client.open.assert_called_once()
     second = redirect(request, None, 302, "", {}, url)
     assert second.full_url == url and not second.has_header("Authorization")
     with pytest.raises(Stop):

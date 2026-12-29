@@ -8,6 +8,18 @@ import sys
 import time
 
 
+if __name__ == "__main__":
+    os.umask(0o077)
+    BASE = Path.home() / "Library/Application Support/shiyi-work/nile-main-sync"
+    if not sys.flags.isolated or Path(__file__).resolve() != BASE / "tools/sync_release.py":
+        sys.exit("只能以隔离模式运行经审查的本机副本")
+    sys.path.insert(0, str(BASE))
+
+from tools.release import SOURCE, TARGET, digest, mirror, releases
+from tools.release_api import GitHub
+from tools.sync_main import Stop, require
+
+
 def fingerprint(record):
     """忽略下载计数。发布说明可以修改，同样需要触发复查。"""
     if not record:
@@ -52,17 +64,6 @@ def run():
         finally:
             worker.request(token, "installation/token", "DELETE")
 
-
-if __name__ == "__main__":
-    os.umask(0o077)
-    BASE = Path.home() / "Library/Application Support/shiyi-work/nile-main-sync"
-    if not sys.flags.isolated or Path(__file__).resolve() != BASE / "tools/sync_release.py":
-        sys.exit("只能以隔离模式运行经审查的本机副本")
-    sys.path.insert(0, str(BASE))
-
-from tools.release import SOURCE, TARGET, digest, mirror, releases
-from tools.release_api import GitHub
-from tools.sync_main import Stop, require
 
 if __name__ == "__main__":
     try:

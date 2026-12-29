@@ -66,6 +66,7 @@ def test_reproducible_package_and_checksum(repo):
     with tarfile.open(fileobj=io.BytesIO(data)) as archive:
         assert len(archive.getnames()) == 14
         assert archive.getmember(PREFIX + "web.sh").mode == 0o755
+        assert archive.extractfile(PREFIX + "scripts/web.py").read() == b"scripts/web.py"
         assert archive.extractfile(PREFIX + "README.md").read() == b"README.md"
         notices = archive.extractfile(PREFIX + "THIRD_PARTY_NOTICES.md").read()
         assert all(package in notices for package in (b"vue", b"vite", b"@vitejs/plugin-vue"))
